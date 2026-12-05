@@ -15,6 +15,7 @@ constexpr UINT kMsgEnable = WM_APP + 11;
 constexpr UINT kMsgPause = WM_APP + 12;
 constexpr UINT kMsgReset = WM_APP + 13;
 constexpr UINT kMsgQuit = WM_APP + 14;
+constexpr UINT kMsgKeyPress = WM_APP + 15;  // from the keyboard hook (touch mode)
 InputService* g_service = nullptr;
 
 uint32_t toTenthUs(int64_t ticks) {
@@ -180,6 +181,14 @@ LRESULT InputService::handle(UINT m, WPARAM w, LPARAM l) {
         assembler_.reset();
       }
       return 0;
+    case kMsgKeyPress:
+      // The left hand hit on the keyboard: the aim finger gives back its key, as on an aux tap.
+      if (allowed_) {
+        batch_.clear();
+        engine_.handBack(batch_);
+        runBatch(batch_, win::qpcNow(), false);
+      }
+      return 0;
     case kMsgQuit:
       enabled_ = false;
       updateAllowed();  // releases everything and stops the mouse filter
@@ -281,6 +290,8 @@ void InputService::installSettings(RuntimeSettings* s) {
   const bool keys = keysUsed();
   auto kb = [&](uint32_t vk) { return keys && !isMouseButtonVk(vk) ? vk : 0u; };
   hooks_.setHitKeys(kb(settings_.hitKeys[0]), kb(settings_.hitKeys[1]));
+  // Only a touch-mode aim finger holds a key it can give back.
+  hooks_.setPressTarget(settings_.mode == Mode::Touch ? hwnd_ : nullptr, kMsgKeyPress);
   // Touch mode clicks by itself: the touchpad's own clicks would come on top, so they stay filtered.
   hooks_.setBlockedGroups(settings_.blockedGestures | (settings_.mode == Mode::Touch ? kGestureTaps : 0u));
   hooks_.setInstalled(allowed_, allowed_ && keys);

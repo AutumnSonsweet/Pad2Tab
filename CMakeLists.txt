@@ -32,6 +32,7 @@ add_library(p2t_core STATIC
   src/core/rect_edit.cpp
   src/core/stats.cpp
   src/core/i18n.cpp
+  src/core/window_fit.cpp
 )
 target_include_directories(p2t_core PUBLIC src)
 
@@ -60,7 +61,7 @@ add_executable(Pad2Tab WIN32
   src/app/logo.cpp
   src/app/app.rc
 )
-target_link_libraries(Pad2Tab PRIVATE p2t_platform d2d1 dwrite dwmapi imm32 ole32 windowscodecs shell32)
+target_link_libraries(Pad2Tab PRIVATE p2t_platform d2d1 dwrite dwmapi imm32 ole32 windowscodecs shell32 comctl32)
 # windres does not report the files a .rc includes: rebuild the resources when the icon changes.
 set_source_files_properties(src/app/app.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/app/pad2tab.ico)
 if(NOT MSVC)

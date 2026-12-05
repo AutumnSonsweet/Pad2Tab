@@ -4,8 +4,10 @@
 #include "core/hotkey_rules.h"
 #include "core/i18n.h"
 #include "core/key_merge.h"
+#include "core/press_filter.h"
 #include "core/rect_edit.h"
 #include "core/stats.h"
+#include "core/window_fit.h"
 #include "test.h"
 
 using namespace p2t;
@@ -57,6 +59,23 @@ TEST(key_merge_physical_and_aux_overlap) {
   CHECK(k.physicalUp());
   // Release without press is a no-op.
   CHECK(!k.auxRelease());
+}
+
+TEST(press_filter_counts_new_presses_but_modifiers) {
+  PressFilter p;
+  CHECK(p.down('Z'));
+  CHECK(!p.down('Z'));  // auto-repeat while held
+  CHECK(!p.down('Z'));
+  p.up('Z');
+  CHECK(p.down('Z'));  // pressed again
+  CHECK(p.down('X'));  // another key while Z is held
+  CHECK(p.down(0x20));  // Space, Esc and the like count too
+  CHECK(!p.down(0x10) && !p.down(0xA0) && !p.down(0xA2) && !p.down(0xA4) && !p.down(0x5B));  // Shift Ctrl Alt Win
+  p.up(0xA0);
+  CHECK(!p.down(0xA0));  // a modifier never counts
+  CHECK(!p.down(0x1FF));  // out of range
+  p.reset();
+  CHECK(p.down('X'));  // after reset a held key counts once more
 }
 
 TEST(config_round_trip) {
@@ -244,4 +263,43 @@ TEST(percentiles_nearest_rank) {
   SampleRing ring;
   for (uint32_t i = 0; i < SampleRing::kSize + 10; ++i) ring.add(i);
   CHECK_EQ(ring.copy().size(), SampleRing::kSize);
+}
+
+TEST(panel_fits_the_screen) {
+  // Frame of a normal window (caption + resize borders), in DIPs.
+  const double fw = 16, fh = 39;
+  auto outerW = [&](const PanelFit& f) { return f.width * f.zoom + fw; };
+  auto outerH = [&](const PanelFit& f) { return f.height * f.zoom + fh; };
+
+  // 2880 x 1920 at 250% (work area 1152 x 720 DIPs): the panel at the system scale would cover
+  // the whole screen, so the content shrinks a little and the window leaves room around it.
+  PanelFit f = fitPanel(1152, 720, fw, fh);
+  CHECK(f.zoom < 1 && f.zoom >= kPanelMinZoom);
+  CHECK(f.width >= kPanelMinW && f.height >= kPanelMinH);
+  CHECK(outerW(f) <= 0.9 * 1152 && outerH(f) <= 0.9 * 720);
+
+  // The same screen at 200% (1440 x 912): the designed size fits as it is.
+  f = fitPanel(1440, 912, fw, fh);
+  CHECK(f.zoom == 1);
+  CHECK(std::fabs(f.width - 1100) < 1e-9 && std::fabs(f.height - 680) < 1e-9);
+
+  // 1440p at 100%: a larger window, capped and still panel-shaped.
+  f = fitPanel(2560, 1392, fw, fh);
+  CHECK(f.zoom == 1);
+  CHECK(f.width > 1100 && f.width <= 1440 && f.height > 680 && f.height <= 900);
+  CHECK(f.width / f.height >= 1.45 - 1e-9 && f.width / f.height <= 1.75 + 1e-9);
+
+  // 1080p at 150% (1280 x 672): smaller content, never below the floor.
+  f = fitPanel(1280, 672, fw, fh);
+  CHECK(f.zoom < 1 && f.zoom >= kPanelMinZoom && outerH(f) <= 672);
+
+  // Whatever the screen, the window stays inside the work area and the scale inside its range;
+  // above the floor the layout keeps its minimum size.
+  for (double w : {640.0, 800.0, 1024.0, 1093.0, 1280.0, 1366.0, 1536.0, 1920.0, 2560.0, 3840.0})
+    for (double h : {400.0, 560.0, 672.0, 720.0, 816.0, 1032.0, 1392.0, 1872.0, 2112.0}) {
+      const PanelFit g = fitPanel(w, h, fw, fh);
+      CHECK(g.zoom >= kPanelMinZoom && g.zoom <= 1);
+      CHECK(outerW(g) <= w + 1e-9 && outerH(g) <= h + 1e-9);
+      if (g.zoom > kPanelMinZoom) CHECK(g.width >= kPanelMinW - 1e-9 && g.height >= kPanelMinH - 1e-9);
+    }
 }
