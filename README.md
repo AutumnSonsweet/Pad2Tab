@@ -9,12 +9,13 @@ Pad2Tab turns a laptop touchpad into something like a drawing tablet. Pick an ar
 ## Features
 
 - **Absolute positioning**: the same spot on the touchpad always puts the cursor on the same pixel, so you never have to drag the cursor across the screen.
-- **Two modes**: in Aim only mode the touchpad just moves the cursor and you hit with the keyboard (Z and X, for example), the same as playing with a mouse. In Touch mode, putting a finger down clicks at that spot and holding it drags sliders, much like playing osu! on a phone.
+- **Two modes**: in Aim only mode the touchpad just moves the cursor and you hit with the keyboard (Z and X, for example), the same as playing with a mouse. In Touch mode, putting a finger down clicks at that spot and holding it drags sliders, much like playing osu! on a phone. Once your left hand hits, in the tap zone or on the keyboard, the right finger lets go and only aims.
 - **Tap zone**: the left part of the touchpad is for your left hand. Each tap hits once wherever the cursor is, so your right hand aims while your left hand keeps the rhythm. You can turn it off.
 - **Custom hit keys**: the left mouse button and X by default, both of which osu! accepts out of the box. Either can be changed to another key or mouse button.
 - **Only active in the game**: it only takes effect while the target app (osu! by default) is in the foreground. Switch away, turn it off or quit, and the touchpad works normally again.
 - **Gesture blocking**: while you play, it can turn off taps, two-finger scrolling and three- and four-finger gestures so a stray swipe doesn't pull you out of the game. You choose which ones to block, and they are restored when you leave the game.
 - **Hotkey**: press `Ctrl+Shift+F9` to turn it on or off. The hotkey can be changed.
+- **Tray icon**: minimizing the panel hides it in the notification area instead of the taskbar. Click the icon to bring the panel back, or right-click it to turn Pad2Tab on or off or to quit.
 - **English and Chinese**: the panel comes in both languages and follows the system light or dark theme.
 
 ## Download

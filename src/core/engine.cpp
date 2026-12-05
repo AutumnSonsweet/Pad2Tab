@@ -125,6 +125,13 @@ void Engine::configure(const EngineConfig& cfg, OutputBatch& out) {
   hasCursor_ = false;
 }
 
+// The keyboard press already reached the game when this runs (the hook passes it on before the
+// input thread is told), so whatever the game saw held stays held, as with an aux tap.
+void Engine::handBack(OutputBatch& out) {
+  for (auto& t : tracks_)
+    if (t.used && !t.lifting && t.role == Role::Aim) releaseKey(t, out);
+}
+
 void Engine::releaseAll(OutputBatch& out) {
   for (int k = 0; k < kHitKeys; ++k)
     if (keyHeld_[k]) {

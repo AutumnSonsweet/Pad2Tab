@@ -37,7 +37,8 @@ struct OutputBatch {
 enum class Role : uint8_t {
   Ignored,  // never produces output (outside the zones, extra finger, landed while disabled ...)
   Aim,      // aim-box finger: drives the cursor; in touch mode its landing also presses a hit key,
-            // which it gives back when an aux finger taps (from then on it only aims)
+            // which it gives back when an aux finger taps or a key is pressed on the keyboard
+            // (from then on it only aims)
   Aux,      // aux-strip finger: its landing presses a hit key at the current cursor position
 };
 
@@ -67,6 +68,11 @@ class Engine {
   // `busyKeys` bit k = hit key k is held on the physical keyboard: pressing it again would not
   // be a new edge for the game, so landings use the other key.
   void process(const Frame& frame, bool allowed, OutputBatch& out, uint32_t busyKeys = 0);
+
+  // A key was pressed on the physical keyboard (the left hand hits there, see core/press_filter.h):
+  // aim fingers give back the hit keys they hold and from then on only aim, as on an aux tap.
+  // Aux fingers keep theirs.
+  void handBack(OutputBatch& out);
 
   // Release held keys and ignore current fingers until they lift. The cursor stays.
   void releaseAll(OutputBatch& out);

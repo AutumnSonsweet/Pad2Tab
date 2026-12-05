@@ -54,6 +54,11 @@ struct Fx {
     e.process(f, allowed, b, busy);
     return trace(b);
   }
+  std::string handBack() {  // a key pressed on the keyboard
+    b.clear();
+    e.handBack(b);
+    return trace(b);
+  }
   PixelPoint at(int x, int y) const { return mapClamped(e.config().mapper, x, y); }
   std::string M(int x, int y) const {
     const PixelPoint p = at(x, y);
@@ -332,6 +337,47 @@ TEST(touch_physically_held_key_is_skipped) {
   Fx g(Mode::Touch);
   CHECK_TRACE(g.step({C(1, 900, 400)}, true, 3), g.M(900, 400));
   CHECK_TRACE(g.step({C(1, 900, 400), C(2, 100, 300)}, true, 3), "");
+}
+
+TEST(touch_keyboard_press_takes_the_aim_key_back) {
+  Fx f(Mode::Touch);
+  CHECK_TRACE(f.step({C(1, 700, 300)}), f.M(700, 300) + " D0");
+  // The left hand hits on the keyboard: the resting right hand no longer holds a key, so the game
+  // does not follow sliders with nothing pressed.
+  CHECK_TRACE(f.handBack(), "U0");
+  CHECK_EQ(f.e.keysHeld(), 0);
+  CHECK_TRACE(f.handBack(), "");  // nothing more to give back
+  CHECK_TRACE(f.step({C(1, 720, 310)}), f.M(720, 310));  // still aims
+  CHECK_TRACE(f.step({C(1, 720, 310), C(2, 100, 500)}), "D0");  // an aux tap has a key to take
+  CHECK_TRACE(f.handBack(), "");  // aux fingers keep their keys
+  CHECK_TRACE(f.step({C(1, 720, 310), C(2, 100, 500, false)}), "U0");
+  CHECK_TRACE(f.step({C(1, 720, 310, false)}), "");  // the lift has nothing left to release
+  CHECK_TRACE(f.step({C(3, 800, 300)}), f.M(800, 300) + " D0");  // a new landing presses again
+  CHECK_TRACE(f.step({C(3, 800, 300, false)}), "U0");
+}
+
+TEST(touch_keyboard_press_then_landing_uses_a_free_key) {
+  Fx f(Mode::Touch);
+  CHECK_TRACE(f.step({C(1, 700, 300)}), f.M(700, 300) + " D0");
+  // Physical key 1 goes down: the aim finger gives key 0 back; key 1 stays the keyboard's.
+  CHECK_TRACE(f.handBack(), "U0");
+  CHECK_TRACE(f.step({C(1, 700, 300), C(2, 900, 500)}, true, 2), "");  // second right finger: ignored
+  CHECK_TRACE(f.step({C(1, 700, 300, false)}, true, 2), "");
+  CHECK_TRACE(f.step({C(3, 900, 500)}, true, 2), f.M(900, 500) + " D0");
+  // Without the aux strip every finger is an aim finger: all of them give their keys back.
+  Fx g(Mode::Touch, NormRect{0, 0, 1, 1});
+  g.step({C(1, 300, 300)});
+  g.step({C(1, 300, 300), C(2, 1200, 700)});
+  CHECK_TRACE(g.handBack(), "U0 U1");
+  CHECK_TRACE(g.step({C(1, 300, 300, false), C(2, 1200, 700, false)}), "");
+}
+
+TEST(aim_only_keyboard_press_changes_nothing) {
+  Fx f(Mode::AimOnly);
+  f.step({C(1, 800, 400)});
+  CHECK_TRACE(f.step({C(1, 800, 400), C(2, 100, 500)}), "D0");
+  CHECK_TRACE(f.handBack(), "");  // the aim finger holds nothing; the aux finger keeps its key
+  CHECK_TRACE(f.step({C(1, 800, 400), C(2, 100, 500, false)}), "U0");
 }
 
 TEST(touch_without_aux_strip_every_finger_taps_where_it_lands) {

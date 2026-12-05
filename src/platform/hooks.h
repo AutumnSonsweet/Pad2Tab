@@ -8,7 +8,8 @@
 //  * Keyboard (only while output is active and Pad2Tab presses hit keys): merges each physical hit
 //    key with the same injected key so the game sees one logical key (see core/key_merge.h), and
 //    reports which hit keys are physically held so landings use the other one. A physical press
-//    always reaches the game as a new press.
+//    always reaches the game as a new press. In touch mode it also tells the input thread about
+//    every new key press (core/press_filter.h), so the aim finger gives back its key.
 #pragma once
 #include <windows.h>
 
@@ -18,6 +19,7 @@
 #include <thread>
 
 #include "core/key_merge.h"
+#include "core/press_filter.h"
 #include "core/types.h"
 
 namespace p2t {
@@ -48,6 +50,12 @@ class HookService {
   void setHitKeys(uint32_t vk0, uint32_t vk1);
   // Bit k = hit key k is held on the physical keyboard.
   uint32_t physicalMask() const { return physMask_.load(std::memory_order_relaxed); }
+  // Every new physical key press that counts (core/press_filter.h) posts `msg` to `wnd`;
+  // wnd = nullptr: none (only touch mode needs them).
+  void setPressTarget(HWND wnd, UINT msg) {
+    pressMsg_.store(msg, std::memory_order_relaxed);
+    pressWnd_.store(wnd, std::memory_order_relaxed);
+  }
 
   // Hit key edges from the input thread. Return true if the caller must inject the edge.
   bool keyPress(int k);
@@ -76,6 +84,9 @@ class HookService {
   std::atomic<uint64_t> lastFrameTick_{0}, lastTouchTick_{0};
   std::atomic<uint32_t> hitVk_[2]{};
   std::atomic<uint32_t> physMask_{0};
+  std::atomic<HWND> pressWnd_{nullptr};
+  std::atomic<UINT> pressMsg_{0};
+  PressFilter presses_;  // hook thread only
   std::atomic<uint64_t> suppressed_{0};
   std::atomic<bool> mouseOn_{false}, keyboardOn_{false};
   std::atomic<DWORD> hookError_{0};

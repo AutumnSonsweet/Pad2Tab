@@ -42,7 +42,7 @@ class MainWindow : public Host {
   void invalidate() override;
   void animate() override;
   HWND window() const override { return hwnd_; }
-  float dipToPx() const override { return float(dpi_) / 96.0f; }
+  float dipToPx() const override { return float(uiDpi_) / 96.0f; }
   Gfx& gfx() override { return gfx_; }
   const Theme& theme() const override { return theme_; }
 
@@ -52,6 +52,7 @@ class MainWindow : public Host {
   LRESULT handle(UINT m, WPARAM w, LPARAM l);
 
   void onCreate();
+  void setScale(UINT dpi, double zoom);
   void setupWidgets();
   void setTexts();  // labels in the current language
   void layout();
@@ -76,6 +77,11 @@ class MainWindow : public Host {
 
   // behaviour
   void onServiceStatus();
+  // Notification-area icon: the window minimizes to it instead of the taskbar.
+  void addTrayIcon();
+  void updateTray();
+  void onTray(UINT event, POINT anchor);
+  void showPanel();
   void onLiveTimer();
   bool inFront() const;
   void refreshFooter();
@@ -126,7 +132,9 @@ class MainWindow : public Host {
   HINSTANCE inst_ = nullptr;
   bool offscreen_ = false;
   Offscreen off_{};
-  UINT dpi_ = 96;
+  UINT dpi_ = 96;    // the monitor's DPI (window frame)
+  double zoom_ = 1;  // content scale on top of it, below 1 on screens too small for the panel
+  UINT uiDpi_ = 96;  // dpi_ * zoom_: what the content is drawn and laid out at
   Gfx gfx_;
   Theme theme_ = lightTheme();
   float W_ = 0, H_ = 0;  // client size in DIPs
@@ -185,6 +193,12 @@ class MainWindow : public Host {
   std::wstring gestureError_;
   bool syncingGestures_ = false, gesturesAgain_ = false;
   std::wstring footer1_, footer2_;
+
+  // tray
+  UINT taskbarCreated_ = 0;  // Explorer (re)started: the icon must be added again
+  bool trayAdded_ = false;
+  HICON trayIcon_ = nullptr;
+  std::wstring trayTip_;
 };
 
 }  // namespace p2t

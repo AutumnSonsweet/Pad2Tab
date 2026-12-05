@@ -1,7 +1,10 @@
 #include "app/main_window.h"
 
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <imm.h>
+#include <shellapi.h>
+#include <shellscalingapi.h>
 #include <wincodec.h>
 #include <windowsx.h>
 
@@ -13,6 +16,7 @@
 #include "app/logo.h"
 #include "core/hotkey_rules.h"
 #include "core/mapping.h"
+#include "core/window_fit.h"
 #include "platform/config_store.h"
 #include "platform/crash_guard.h"
 #include "platform/win_util.h"
@@ -22,7 +26,9 @@ namespace p2t {
 namespace {
 
 constexpr UINT kMsgStatus = WM_APP + 1;
+constexpr UINT kMsgTray = WM_APP + 2;
 constexpr UINT_PTR kTimerLive = 1, kTimerInfo = 2, kTimerAnim = 3;
+constexpr DWORD kStyle = WS_OVERLAPPEDWINDOW;
 
 // Layout constants (DIPs).
 constexpr float kSidebarW = 316;
@@ -82,6 +88,47 @@ void setMenuTheme(bool dark) {
   if (flush) flush();
 }
 
+UINT monitorDpi(HMONITOR mon) {
+  UINT x = 96, y = 96;
+  return SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &x, &y)) && x ? x : 96;
+}
+
+// The panel's default size and content scale on a monitor (see core/window_fit.h).
+PanelFit fitOn(HMONITOR mon, UINT dpi) {
+  MONITORINFO mi{sizeof(mi)};
+  GetMonitorInfoW(mon, &mi);
+  RECT frame{0, 0, 0, 0};
+  AdjustWindowRectExForDpi(&frame, kStyle, FALSE, 0, dpi);
+  const double s = dpi / 96.0;
+  return fitPanel((mi.rcWork.right - mi.rcWork.left) / s, (mi.rcWork.bottom - mi.rcWork.top) / s,
+                  (frame.right - frame.left) / s, (frame.bottom - frame.top) / s);
+}
+
+// The monitor a window moving to `dpi` is about to land on: the one under the cursor when it has
+// that DPI (dragging), else the first with that DPI (keyboard moves), else the window's own.
+HMONITOR monitorWithDpi(HWND hwnd, UINT dpi) {
+  POINT p;
+  GetCursorPos(&p);
+  HMONITOR m = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+  if (monitorDpi(m) == dpi) return m;
+  struct Search {
+    UINT dpi;
+    HMONITOR found;
+  } search{dpi, nullptr};
+  EnumDisplayMonitors(
+      nullptr, nullptr,
+      [](HMONITOR h, HDC, LPRECT, LPARAM d) -> BOOL {
+        auto* q = reinterpret_cast<Search*>(d);
+        if (monitorDpi(h) != q->dpi) return TRUE;
+        q->found = h;
+        return FALSE;
+      },
+      reinterpret_cast<LPARAM>(&search));
+  return search.found ? search.found : MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+}
+
+UINT scaledDpi(UINT dpi, double zoom) { return std::max<UINT>(1, UINT(std::lround(dpi * zoom))); }
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -107,22 +154,22 @@ bool MainWindow::create(HINSTANCE inst, int show) {
                                              GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
   RegisterClassExW(&wc);
 
-  // Size for the monitor the window will open on: up to 1100 x 680 DIPs, within the work area.
+  // Sized for the monitor it opens on (the one with the cursor), centred in its work area. The
+  // scale is known before the window exists, so WM_GETMINMAXINFO cannot grow it while creating.
   POINT cursor;
   GetCursorPos(&cursor);
   HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
   MONITORINFO mi{sizeof(mi)};
   GetMonitorInfoW(mon, &mi);
-  UINT mdpi = 96, dummy = 96;
-  using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
-  if (HMODULE shcore = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
-    if (auto f = reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor"))) f(mon, 0, &mdpi, &dummy);
-  RECT r{0, 0, MulDiv(1100, int(mdpi), 96), MulDiv(680, int(mdpi), 96)};
-  AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, mdpi);
+  const UINT mdpi = monitorDpi(mon);
+  const PanelFit fit = fitOn(mon, mdpi);
+  setScale(mdpi, fit.zoom);
+  RECT r{0, 0, LONG(std::lround(fit.width * uiDpi_ / 96.0)), LONG(std::lround(fit.height * uiDpi_ / 96.0))};
+  AdjustWindowRectExForDpi(&r, kStyle, FALSE, 0, mdpi);
   const RECT& wa = mi.rcWork;
   const int w = std::min<int>(r.right - r.left, wa.right - wa.left);
   const int h = std::min<int>(r.bottom - r.top, wa.bottom - wa.top);
-  hwnd_ = CreateWindowExW(0, wc.lpszClassName, L"Pad2Tab", WS_OVERLAPPEDWINDOW, wa.left + (wa.right - wa.left - w) / 2,
+  hwnd_ = CreateWindowExW(0, wc.lpszClassName, L"Pad2Tab", kStyle, wa.left + (wa.right - wa.left - w) / 2,
                           wa.top + (wa.bottom - wa.top - h) / 2, w, h, nullptr, nullptr, inst, this);
   if (!hwnd_) return false;
   ShowWindow(hwnd_, show);
@@ -154,9 +201,10 @@ void MainWindow::invalidate() {
 
 void MainWindow::animate() {
   if (animating_ || !hwnd_) return;
-  if (!offscreen_ && IsWindowVisible(hwnd_) && !inFront()) {
-    // Toggled by the hotkey while the game is in front: one repaint, no animation frames.
-    // (Not while starting up: the window is not shown yet and keeps its first frames as before.)
+  if (!offscreen_ && (IsWindowVisible(hwnd_) || IsIconic(hwnd_)) && !inFront()) {
+    // Toggled by the hotkey while the game is in front (or the panel sits in the tray): one
+    // repaint, no animation frames. (Not while starting up: the window is not shown yet and keeps
+    // its first frames as before.)
     for (Widget* w : widgets_) w->tick(1.0f);
     for (Toggle& t : gestureRows_) t.tick(1.0f);
     invalidate();
@@ -185,29 +233,65 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
   const float s = dipToPx();
   auto X = [&](LPARAM p) { return float(GET_X_LPARAM(p)) / s; };
   auto Y = [&](LPARAM p) { return float(GET_Y_LPARAM(p)) / s; };
+  if (m == taskbarCreated_ && taskbarCreated_) {
+    trayAdded_ = false;
+    addTrayIcon();
+    return 0;
+  }
   switch (m) {
     case WM_CREATE:
       onCreate();
       return 0;
     case WM_SIZE:
+      if (w == SIZE_MINIMIZED) {
+        // Minimized: leave the taskbar, the tray icon brings the panel back.
+        if (trayAdded_) ShowWindow(hwnd_, SW_HIDE);
+        return 0;
+      }
       layout();
       invalidate();
       return 0;
     case WM_GETMINMAXINFO: {
+      // Room for the panel's minimum layout at the current content scale, plus the frame, but
+      // never more than the work area (a very small screen at the lowest content scale).
       auto* mm = reinterpret_cast<MINMAXINFO*>(l);
-      const UINT d = dpi_ ? dpi_ : 96;
-      mm->ptMinTrackSize = POINT{MulDiv(900, int(d), 96), MulDiv(640, int(d), 96)};
+      RECT r{0, 0, LONG(std::ceil(kPanelMinW * uiDpi_ / 96.0)), LONG(std::ceil(kPanelMinH * uiDpi_ / 96.0))};
+      AdjustWindowRectExForDpi(&r, kStyle, FALSE, 0, dpi_);
+      LONG w = r.right - r.left, h = r.bottom - r.top;
+      MONITORINFO mi{sizeof(mi)};
+      if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) {
+        w = std::min(w, mi.rcWork.right - mi.rcWork.left);
+        h = std::min(h, mi.rcWork.bottom - mi.rcWork.top);
+      }
+      mm->ptMinTrackSize = POINT{w, h};
       return 0;
     }
+    case WM_GETDPISCALEDSIZE: {
+      // Moving to a monitor with another DPI: keep the layout size and take the content scale that
+      // suits that monitor.
+      const UINT nd = UINT(w);
+      const UINT nu = scaledDpi(nd, fitOn(monitorWithDpi(hwnd_, nd), nd).zoom);
+      RECT r{0, 0, LONG(std::lround(W_ * nu / 96.0)), LONG(std::lround(H_ * nu / 96.0))};
+      AdjustWindowRectExForDpi(&r, kStyle, FALSE, 0, nd);
+      auto* sz = reinterpret_cast<SIZE*>(l);
+      sz->cx = r.right - r.left;
+      sz->cy = r.bottom - r.top;
+      return TRUE;
+    }
     case WM_DPICHANGED: {
-      dpi_ = HIWORD(w);
+      const UINT nd = HIWORD(w);
       const RECT* r = reinterpret_cast<const RECT*>(l);
+      setScale(nd, fitOn(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), nd).zoom);
       SetWindowPos(hwnd_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                    SWP_NOZORDER | SWP_NOACTIVATE);
       layout();
       invalidate();
       return 0;
     }
+    case kMsgTray:
+      // NOTIFYICON_VERSION_4: the event in the low word of lParam, the anchor point in wParam.
+      onTray(LOWORD(l), POINT{GET_X_LPARAM(w), GET_Y_LPARAM(w)});
+      return 0;
     case WM_ERASEBKGND:
       return 1;
     case WM_PAINT: {
@@ -383,6 +467,16 @@ LRESULT MainWindow::handle(UINT m, WPARAM w, LPARAM l) {
       gestures_.release();
       crash::install(nullptr, nullptr);  // nothing left to clean up, and `this` goes away soon
       if (hotkeyId_) UnregisterHotKey(hwnd_, hotkeyId_);
+      if (trayAdded_) {
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = hwnd_;
+        nid.uID = 1;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        trayAdded_ = false;
+      }
+      if (trayIcon_) DestroyIcon(trayIcon_);
+      trayIcon_ = nullptr;
       PostQuitMessage(0);
       return 0;
   }
@@ -399,14 +493,20 @@ void MainWindow::applyTheme() {
   setMenuTheme(theme_.dark);
 }
 
+void MainWindow::setScale(UINT dpi, double zoom) {
+  dpi_ = dpi;
+  zoom_ = zoom;
+  uiDpi_ = scaledDpi(dpi, zoom);
+}
+
 void MainWindow::onCreate() {
-  dpi_ = GetDpiForWindow(hwnd_);
+  setScale(GetDpiForWindow(hwnd_), zoom_);
   applyTheme();
   refreshMonitors();
   if (offscreen_) {
     if (!off_.defaults) loadConfig(cfg_);
     i18n::set(off_.lang >= 0 ? (off_.lang == 0 ? Lang::Zh : Lang::En) : i18n::parse(cfg_.language, win::systemLanguage()));
-    dpi_ = off_.dpi;
+    setScale(off_.dpi, 1);
     if (off_.dark >= 0) theme_ = off_.dark ? darkTheme() : lightTheme();
     if (off_.mode >= 0) cfg_.mode = off_.mode == 1 ? Mode::Touch : Mode::AimOnly;
     devices_ = enumerateTouchpads();
@@ -466,6 +566,8 @@ void MainWindow::onCreate() {
   footer2_ = footerLine(2);
   SetTimer(hwnd_, kTimerLive, 33, nullptr);
   SetTimer(hwnd_, kTimerInfo, 500, nullptr);
+  taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
+  addTrayIcon();
 }
 
 void MainWindow::setupWidgets() {
@@ -627,6 +729,7 @@ void MainWindow::setLanguage(Lang lang) {
   footer1_ = footerLine(1);
   footer2_ = footerLine(2);
   layout();
+  updateTray();
   invalidate();
 }
 
@@ -871,6 +974,7 @@ void MainWindow::setEnabled(bool on) {
   enabled_ = on;
   svc_.setEnabled(on);
   toggle_.set(on);
+  updateTray();
   invalidate();
 }
 
@@ -1227,7 +1331,79 @@ void MainWindow::onServiceStatus() {
   syncGestures();
   if (bannerText() != prevBanner) layout();
   updatePause();
+  updateTray();
   invalidate();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tray
+
+void MainWindow::addTrayIcon() {
+  if (offscreen_ || trayAdded_) return;
+  if (!trayIcon_) LoadIconMetric(inst_, MAKEINTRESOURCEW(1), LIM_SMALL, &trayIcon_);
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = hwnd_;
+  nid.uID = 1;
+  nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+  nid.uCallbackMessage = kMsgTray;
+  nid.hIcon = trayIcon_;
+  trayTip_.clear();
+  trayAdded_ = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
+  if (trayAdded_) {
+    nid.uVersion = NOTIFYICON_VERSION_4;
+    Shell_NotifyIconW(NIM_SETVERSION, &nid);
+    updateTray();
+  } else if (IsIconic(hwnd_) && !IsWindowVisible(hwnd_)) {
+    ShowWindow(hwnd_, SW_SHOWMINNOACTIVE);  // hidden in a tray that is gone: back to the taskbar
+  }
+}
+
+// The tooltip shows the same state as the status card.
+void MainWindow::updateTray() {
+  if (!trayAdded_) return;
+  const std::wstring tip = L"Pad2Tab" + std::wstring(tr(L"：", L": ")) + statusView().title;
+  if (tip == trayTip_) return;
+  trayTip_ = tip;
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = hwnd_;
+  nid.uID = 1;
+  nid.uFlags = NIF_TIP | NIF_SHOWTIP;
+  wcsncpy_s(nid.szTip, std::size(nid.szTip), tip.c_str(), _TRUNCATE);
+  Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void MainWindow::showPanel() {
+  if (IsIconic(hwnd_) || !IsWindowVisible(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+  SetForegroundWindow(hwnd_);
+}
+
+void MainWindow::onTray(UINT event, POINT anchor) {
+  if (event == NIN_SELECT || event == NIN_KEYSELECT) {
+    showPanel();
+    return;
+  }
+  if (event != WM_CONTEXTMENU) return;
+  enum { kOpen = 1, kEnable, kExit };
+  HMENU menu = CreatePopupMenu();
+  AppendMenuW(menu, MF_STRING, kOpen, tr(L"打开面板", L"Open panel"));
+  std::wstring enable = tr(L"启用", L"Enabled");
+  if (hotkeyId_) enable += L"\t" + formatHotkey(hotkeyMods_, win::keyName(hotkeyVk_));
+  AppendMenuW(menu, MF_STRING | (enabled_ ? MF_CHECKED : 0), kEnable, enable.c_str());
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kExit, tr(L"退出", L"Exit"));
+  SetMenuDefaultItem(menu, kOpen, FALSE);
+  // The menu closes on a click elsewhere only while its owner is in front.
+  SetForegroundWindow(hwnd_);
+  const UINT align = GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
+  const int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | align,
+                                   anchor.x, anchor.y, hwnd_, nullptr);
+  PostMessageW(hwnd_, WM_NULL, 0, 0);
+  DestroyMenu(menu);
+  if (cmd == kOpen) showPanel();
+  else if (cmd == kEnable) setEnabled(!enabled_);
+  else if (cmd == kExit) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
 }
 
 bool MainWindow::inFront() const {
@@ -1326,7 +1502,7 @@ std::wstring MainWindow::footerLine(int which) {
 // Painting
 
 void MainWindow::paint() {
-  if (offscreen_ || !gfx_.begin(hwnd_, dpi_)) return;
+  if (offscreen_ || !gfx_.begin(hwnd_, uiDpi_)) return;
   paintBody();
   if (!gfx_.end()) invalidate();  // display driver reset or GPU removed: draw on a new target
 }

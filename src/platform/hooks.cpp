@@ -57,6 +57,7 @@ void HookService::apply(bool mouse, bool keyboard) {
     mouseHook_ = nullptr;
   }
   if (keyboard && !keyboardHook_) {
+    presses_.reset();  // keys pressed while unhooked: their releases went unseen
     keyboardHook_ = SetWindowsHookExW(WH_KEYBOARD_LL, keyboardProc, inst, 0);
     if (!keyboardHook_) hookError_ = GetLastError();
     // Key events before the hook went unseen: learn the physical state now. A key event racing
@@ -105,10 +106,19 @@ LRESULT CALLBACK HookService::keyboardProc(int code, WPARAM wp, LPARAM lp) {
   if (code == HC_ACTION && self) {
     const auto* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
     if (!(k->flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED))) {
+      const bool up = (k->flags & LLKHF_UP) != 0;
+      // Touch mode: a new press makes the input thread take the aim finger's key back. That
+      // release is injected input, which the system queues behind this event (still in the hook
+      // chain), so the game sees the press first and a slider the aim finger held goes on.
+      if (up) {
+        self->presses_.up(k->vkCode);
+      } else if (self->presses_.down(k->vkCode)) {
+        if (HWND w = self->pressWnd_.load(std::memory_order_relaxed))
+          PostMessageW(w, self->pressMsg_.load(std::memory_order_relaxed), 0, 0);
+      }
       for (int i = 0; i < 2; ++i) {
         const uint32_t vk = self->hitVk_[i].load(std::memory_order_relaxed);
         if (vk == 0 || k->vkCode != vk) continue;
-        const bool up = (k->flags & LLKHF_UP) != 0;
         bool pass = true, repress = false;
         {
           std::lock_guard<std::mutex> g(self->mergeLock_);
